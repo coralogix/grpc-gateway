@@ -33,7 +33,13 @@ func fieldIacHints(field *descriptor.Field) *options.IacHints {
 // field, or nil when the field has no knob set. Keys are camelCase. Sibling
 // field names are JSON names, the same names as the schema properties.
 // Examples and `equals` are copied as JSON. validateIacHints checks them.
-func iacExtensionValue(field *descriptor.Field) map[string]interface{} {
+//
+// visibleValues, when set, names the values of the enum of the field that the
+// spec shows. A value_requires entry for a hidden value (for example a DEV
+// value) is left out, because a reader of the spec checks each entry against
+// the enum that it sees. validateIacValueRequires has already checked the
+// entry against every value of the enum.
+func iacExtensionValue(field *descriptor.Field, visibleValues enumValueLookup) map[string]interface{} {
 	hints := fieldIacHints(field)
 	if hints == nil {
 		return nil
@@ -59,7 +65,7 @@ func iacExtensionValue(field *descriptor.Field) map[string]interface{} {
 	if requires := hints.GetRequires(); len(requires) > 0 {
 		value["requires"] = requiresValue(requires)
 	}
-	if entries := hints.GetValueRequires(); len(entries) > 0 {
+	if entries := shownValueRequires(field, hints.GetValueRequires(), visibleValues); len(entries) > 0 {
 		list := make([]map[string]interface{}, 0, len(entries))
 		for _, e := range entries {
 			entry := map[string]interface{}{"value": e.GetValue()}
@@ -80,6 +86,25 @@ func iacExtensionValue(field *descriptor.Field) map[string]interface{} {
 		return nil
 	}
 	return value
+}
+
+// shownValueRequires returns the entries for the values that the spec shows. It returns all entries
+// when it cannot tell which values the spec shows: a validation error is not its job.
+func shownValueRequires(field *descriptor.Field, entries []*options.IacHints_ValueRequires, visibleValues enumValueLookup) []*options.IacHints_ValueRequires {
+	if len(entries) == 0 || visibleValues == nil {
+		return entries
+	}
+	visible, err := visibleValues(field)
+	if err != nil {
+		return entries
+	}
+	shown := make([]*options.IacHints_ValueRequires, 0, len(entries))
+	for _, e := range entries {
+		if slices.Contains(visible, e.GetValue()) {
+			shown = append(shown, e)
+		}
+	}
+	return shown
 }
 
 // requiresValue writes requires entries: the JSON name of the sibling and, when set, the value that it
@@ -152,6 +177,27 @@ func checkRequires(field *descriptor.Field, where, key string, requires []*optio
 
 // enumValueLookup returns the names of the values of the enum that an enum field has.
 type enumValueLookup func(*descriptor.Field) ([]string, error)
+
+// registryVisibleEnumValues is registryEnumValues for the values that the visibility selection
+// of the registry shows.
+func registryVisibleEnumValues(reg *descriptor.Registry) enumValueLookup {
+	return func(field *descriptor.Field) ([]string, error) {
+		if reg == nil {
+			return nil, fmt.Errorf("no registry to look up enum %s", field.GetTypeName())
+		}
+		enum, err := reg.LookupEnum("", field.GetTypeName())
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(enum.GetValue()))
+		for _, v := range enum.GetValue() {
+			if isVisible(getEnumValueVisibilityOption(v), reg) {
+				names = append(names, v.GetName())
+			}
+		}
+		return names, nil
+	}
+}
 
 // registryEnumValues looks the enum of a field up in the registry.
 func registryEnumValues(reg *descriptor.Registry) enumValueLookup {

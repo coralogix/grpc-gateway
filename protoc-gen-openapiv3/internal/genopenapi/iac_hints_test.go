@@ -3,13 +3,16 @@ package genopenapi
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/internal/descriptor"
 	options "github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv3/options"
+	"google.golang.org/genproto/googleapis/api/visibility"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/pluginpb"
 )
 
 func withIac(hints *options.IacHints) *options.JSONSchema {
@@ -155,7 +158,7 @@ func TestIacHints_ExplicitExtensionWins(t *testing.T) {
 	schema := &OpenAPIV3SchemaRef{OpenAPIV3Schema: &OpenAPIV3Schema{
 		OpenAPIV3Extensions: OpenAPIV3Extensions{iacExtension: "explicit"},
 	}}
-	got := applyProtoFieldFacts(schema, field)
+	got := applyProtoFieldFacts(schema, field, nil)
 	if got.OpenAPIV3Extensions[iacExtension] != "explicit" {
 		t.Errorf("%s = %v, want the value from openapiv3_field.extensions", iacExtension, got.OpenAPIV3Extensions[iacExtension])
 	}
@@ -395,5 +398,79 @@ func TestValidateIacValueRequires_ReportsAnEnumThatCannotBeFound(t *testing.T) {
 	err := validateIacValueRequires(enumField(&options.IacHints_ValueRequires{Value: "SLACK", Untestable: "x"}), lookup)
 	if err == nil || !strings.Contains(err.Error(), "no enum found") {
 		t.Errorf("validateIacValueRequires() = %v, want the lookup error", err)
+	}
+}
+
+func valueRequiresNames(t *testing.T, got map[string]interface{}) []string {
+	t.Helper()
+	list, _ := got["valueRequires"].([]map[string]interface{})
+	names := make([]string, 0, len(list))
+	for _, e := range list {
+		names = append(names, e["value"].(string))
+	}
+	return names
+}
+
+func TestIacExtensionValue_LeavesOutValueRequiresOfAHiddenValue(t *testing.T) {
+	field := enumField(
+		&options.IacHints_ValueRequires{Value: "SLACK", Untestable: "needs a workspace"},
+		&options.IacHints_ValueRequires{Value: "PUSH", Untestable: "hidden value"},
+		&options.IacHints_ValueRequires{Value: "ZENDESK", Untestable: "needs an account"},
+	)[0].Fields[0]
+	shows := func(names ...string) enumValueLookup {
+		return func(*descriptor.Field) ([]string, error) { return names, nil }
+	}
+	for name, tc := range map[string]struct {
+		visible enumValueLookup
+		want    []string
+	}{
+		"a hidden value is left out": {shows("KIND_UNSPECIFIED", "SLACK", "ZENDESK"), []string{"SLACK", "ZENDESK"}},
+		"every value is shown":       {shows("SLACK", "PUSH", "ZENDESK"), []string{"SLACK", "PUSH", "ZENDESK"}},
+		"no lookup keeps all":        {nil, []string{"SLACK", "PUSH", "ZENDESK"}},
+		"a lookup error keeps all": {func(*descriptor.Field) ([]string, error) { return nil, errors.New("no enum") },
+			[]string{"SLACK", "PUSH", "ZENDESK"}},
+	} {
+		if got := valueRequiresNames(t, iacExtensionValue(field, tc.visible)); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: entries = %v, want %v", name, got, tc.want)
+		}
+	}
+	if got := iacExtensionValue(field, shows("KIND_UNSPECIFIED")); got != nil {
+		t.Errorf("every entry hidden: extension = %v, want none", got)
+	}
+}
+
+func TestRegistryVisibleEnumValues_HidesADevValue(t *testing.T) {
+	devValue := &descriptorpb.EnumValueOptions{}
+	proto.SetExtension(devValue, visibility.E_ValueVisibility, &visibility.VisibilityRule{Restriction: "DEV"})
+	file := &descriptorpb.FileDescriptorProto{
+		Name: proto.String("kind.proto"), Package: proto.String("example.v1"), Syntax: proto.String("proto3"),
+		Options: &descriptorpb.FileOptions{GoPackage: proto.String("example.com/path/to/example;example")},
+		EnumType: []*descriptorpb.EnumDescriptorProto{{
+			Name: proto.String("Kind"),
+			Value: []*descriptorpb.EnumValueDescriptorProto{
+				{Name: proto.String("KIND_UNSPECIFIED"), Number: proto.Int32(0)},
+				{Name: proto.String("SLACK"), Number: proto.Int32(1)},
+				{Name: proto.String("PUSH"), Number: proto.Int32(2), Options: devValue},
+			},
+		}},
+	}
+	field := makeFieldWithExtension("type", descriptorpb.FieldDescriptorProto_TYPE_ENUM, nil)
+	field.TypeName = proto.String(".example.v1.Kind")
+	for name, tc := range map[string]struct {
+		selectors []string
+		want      []string
+	}{
+		"published view hides DEV": {[]string{"PREVIEW"}, []string{"KIND_UNSPECIFIED", "SLACK"}},
+		"full view shows DEV":      {[]string{"PREVIEW", "DEV"}, []string{"KIND_UNSPECIFIED", "SLACK", "PUSH"}},
+	} {
+		reg := descriptor.NewRegistry()
+		reg.SetVisibilityRestrictionSelectors(tc.selectors)
+		if err := reg.Load(&pluginpb.CodeGeneratorRequest{ProtoFile: []*descriptorpb.FileDescriptorProto{file}}); err != nil {
+			t.Fatalf("reg.Load: %v", err)
+		}
+		got, err := registryVisibleEnumValues(reg)(field)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: values = %v, %v, want %v", name, got, err, tc.want)
+		}
 	}
 }
