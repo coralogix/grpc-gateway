@@ -3,6 +3,7 @@ package descriptor
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -151,5 +152,30 @@ func TestLoadIacKnobsFromYAMLAcceptsALeadingDotAndAnEmptyFile(t *testing.T) {
 	}
 	if got := iacKnobsOf(t, reg, "example.v1.Widget.kind"); !got.GetRequiredByApi() {
 		t.Errorf("knobs = %v, want requiredByApi", got)
+	}
+}
+
+func TestLoadIacKnobsFromYAMLKeepsEveryStringAsAString(t *testing.T) {
+	reg := NewRegistry()
+	loadFile(t, reg, iacKnobsProto)
+	err := loadKnobs(t, reg, `
+example.v1.Widget.kind:
+  examples:
+    - "[ERROR] request failed"
+    - "{{alert.status}} {{alertDef.name}}"
+  requires:
+    - field: size
+      equals: "{{alert.status}} [ok]"
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := iacKnobsOf(t, reg, "example.v1.Widget.kind")
+	wantExamples := []string{`"[ERROR] request failed"`, `"{{alert.status}} {{alertDef.name}}"`}
+	if !slices.Equal(got.GetExamples(), wantExamples) {
+		t.Errorf("examples = %q, want %q", got.GetExamples(), wantExamples)
+	}
+	if got.GetRequires()[0].GetEquals() != `"{{alert.status}} [ok]"` {
+		t.Errorf("equals = %q, want the string encoded as a JSON string", got.GetRequires()[0].GetEquals())
 	}
 }

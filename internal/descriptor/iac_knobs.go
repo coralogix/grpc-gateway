@@ -124,7 +124,7 @@ func firstOf(m map[string]any, keys ...string) any {
 
 func jsonText(v any) (string, error) {
 	if s, ok := v.(string); ok {
-		if t := strings.TrimSpace(s); strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
+		if t := strings.TrimSpace(s); (strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) && json.Valid([]byte(t)) {
 			return "", fmt.Errorf("%q is JSON text. Write the value as YAML, not as a string", s)
 		}
 	}
