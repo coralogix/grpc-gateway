@@ -623,7 +623,7 @@ const (
 // default, the openapiv3_field iac knobs, and the OUTPUT_ONLY and
 // UNORDERED_LIST field behaviors. It copies the facts as they are and does not
 // validate them. validateIacHints checks the iac knobs.
-func applyProtoFieldFacts(schema *OpenAPIV3SchemaRef, field *descriptor.Field) *OpenAPIV3SchemaRef {
+func applyProtoFieldFacts(schema *OpenAPIV3SchemaRef, field *descriptor.Field, registry *descriptor.Registry) *OpenAPIV3SchemaRef {
 	if schema == nil {
 		return nil
 	}
@@ -633,7 +633,7 @@ func applyProtoFieldFacts(schema *OpenAPIV3SchemaRef, field *descriptor.Field) *
 	outputOnly := slices.Contains(behaviors, annotations.FieldBehavior_OUTPUT_ONLY)
 	unorderedList := isRepeatedField(field) && schema.OpenAPIV3Schema != nil && schema.Type == "array" &&
 		slices.Contains(behaviors, annotations.FieldBehavior_UNORDERED_LIST)
-	iac := iacExtensionValue(field)
+	iac := iacExtensionValue(field, registryVisibleEnumValues(registry))
 	if !presence && rawDefault == "" && !outputOnly && !unorderedList && iac == nil {
 		return schema
 	}
@@ -2870,10 +2870,10 @@ func buildPropertySchemaWithReferencesFromField(field *descriptor.Field, registr
 		applyOpenAPIV3FieldAnnotationsToArray(schema, field)
 		return applyProtoFieldFacts(&OpenAPIV3SchemaRef{
 			OpenAPIV3Schema: schema,
-		}, field)
+		}, field, registry)
 	}
 	propertySchema, _ := buildPropertySchemaWithReferencesFromFieldType(field, registry, resolvedNames)
-	return applyProtoFieldFacts(propertySchema, field)
+	return applyProtoFieldFacts(propertySchema, field, registry)
 }
 
 func buildPropertySchemaWithReferencesFromFieldType(field *descriptor.Field, registry *descriptor.Registry, resolvedNames map[string]string) (*OpenAPIV3SchemaRef, RawExample) {
@@ -3397,10 +3397,10 @@ func buildPropertySchemaFromField(field *descriptor.Field, schemaMap map[string]
 		applyOpenAPIV3FieldAnnotationsToArray(schema, field)
 		return applyProtoFieldFacts(&OpenAPIV3SchemaRef{
 			OpenAPIV3Schema: schema,
-		}, field)
+		}, field, registry)
 	}
 	propertySchema, _ := buildPropertySchemaFromFieldType(field, schemaMap, resolvedNames, registry)
-	return applyProtoFieldFacts(propertySchema, field)
+	return applyProtoFieldFacts(propertySchema, field, registry)
 }
 func buildPropertySchemaFromFieldType(field *descriptor.Field, schemaMap map[string]*OpenAPIV3SchemaRef, resolvedNames map[string]string, registry *descriptor.Registry) (*OpenAPIV3SchemaRef, RawExample) {
 	var title string
