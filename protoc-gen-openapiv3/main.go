@@ -40,6 +40,7 @@ var (
 	simpleOperationIDs             = flag.Bool("simple_operation_ids", false, "whether to remove the service prefix in the operationID generation. Can introduce duplicate operationIDs, use with caution.")
 	proto3OptionalNullable         = flag.Bool("proto3_optional_nullable", false, "whether Proto3 Optional fields should be marked as x-nullable")
 	openAPIConfiguration           = flag.String("openapi_configuration", "", "path to file which describes the OpenAPI Configuration in YAML format")
+	iacKnobs                       = flag.String("iac_knobs", "", "path to a YAML file of Terraform test knobs. Each key is the full name of a field and each value is what `openapiv3_field.iac` holds. The knobs are written as `x-coralogix-iac`, as if the proto had them")
 	generateUnboundMethods         = flag.Bool("generate_unbound_methods", false, "generate swagger metadata even for RPC methods that have no HttpRule annotation")
 	recursiveDepth                 = flag.Int("recursive-depth", 1000, "maximum recursion count allowed for a field type")
 	omitEnumDefaultValue           = flag.Bool("omit_enum_default_value", false, "if set, omit default enum value")
@@ -217,6 +218,13 @@ func main() {
 
 	if *openAPIConfiguration != "" {
 		if err := reg.LoadOpenAPIConfigFromYAML(*openAPIConfiguration); err != nil {
+			emitError(err)
+			return
+		}
+	}
+
+	if *iacKnobs != "" {
+		if err := reg.LoadIacKnobsFromYAML(*iacKnobs); err != nil {
 			emitError(err)
 			return
 		}
