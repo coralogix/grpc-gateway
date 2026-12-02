@@ -10,6 +10,7 @@ import (
 	"github.com/grpc-ecosystem/grpc-gateway/v2/internal/descriptor"
 	options "github.com/grpc-ecosystem/grpc-gateway/v2/protoc-gen-openapiv3/options"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/descriptorpb"
 )
 
 // iacExtension holds the openapiv3_field.iac knobs of a field. The Terraform
@@ -56,15 +57,21 @@ func iacExtensionValue(field *descriptor.Field) map[string]interface{} {
 		value["conflictsWith"] = jsonNames
 	}
 	if requires := hints.GetRequires(); len(requires) > 0 {
-		entries := make([]map[string]interface{}, 0, len(requires))
-		for _, r := range requires {
-			entry := map[string]interface{}{"field": casing.JSONCamelCase(r.GetField())}
-			if r.GetEquals() != "" {
-				entry["equals"] = RawExample(r.GetEquals())
+		value["requires"] = requiresValue(requires)
+	}
+	if entries := hints.GetValueRequires(); len(entries) > 0 {
+		list := make([]map[string]interface{}, 0, len(entries))
+		for _, e := range entries {
+			entry := map[string]interface{}{"value": e.GetValue()}
+			if requires := e.GetRequires(); len(requires) > 0 {
+				entry["requires"] = requiresValue(requires)
 			}
-			entries = append(entries, entry)
+			if e.GetUntestable() != "" {
+				entry["untestable"] = e.GetUntestable()
+			}
+			list = append(list, entry)
 		}
-		value["requires"] = entries
+		value["valueRequires"] = list
 	}
 	if hints.GetArmFixed() {
 		value["armFixed"] = true
@@ -73,6 +80,20 @@ func iacExtensionValue(field *descriptor.Field) map[string]interface{} {
 		return nil
 	}
 	return value
+}
+
+// requiresValue writes requires entries: the JSON name of the sibling and, when set, the value that it
+// must have.
+func requiresValue(requires []*options.IacHints_Requires) []map[string]interface{} {
+	entries := make([]map[string]interface{}, 0, len(requires))
+	for _, r := range requires {
+		entry := map[string]interface{}{"field": casing.JSONCamelCase(r.GetField())}
+		if r.GetEquals() != "" {
+			entry["equals"] = RawExample(r.GetEquals())
+		}
+		entries = append(entries, entry)
+	}
+	return entries
 }
 
 // validateIacHints fails when an iac knob in the messages is wrong. The
@@ -106,16 +127,101 @@ func validateFieldIacHints(field *descriptor.Field) error {
 			return fmt.Errorf("%s: conflicts_with[%d]: %w", where, i, err)
 		}
 	}
-	for i, requires := range hints.GetRequires() {
-		if err := checkSiblingField(field, requires.GetField()); err != nil {
-			return fmt.Errorf("%s: requires[%d].field: %w", where, i, err)
-		}
-		if equals := requires.GetEquals(); equals != "" && !json.Valid([]byte(equals)) {
-			return fmt.Errorf("%s: requires[%d].equals is not valid JSON: %q. Write the value as the API sends it, for example '\"apm\"' for a string", where, i, equals)
-		}
+	if err := checkRequires(field, where, "requires", hints.GetRequires()); err != nil {
+		return err
 	}
 	if hints.GetArmFixed() && !isOneofArm(field) {
 		return fmt.Errorf("%s: arm_fixed is set, but the field is not in a oneof. Use arm_fixed only on a field of a oneof", where)
+	}
+	return nil
+}
+
+// checkRequires checks the requires entries of a knob: each names a sibling field, and `equals`, when
+// set, is JSON. key says where the list is, for the error text.
+func checkRequires(field *descriptor.Field, where, key string, requires []*options.IacHints_Requires) error {
+	for i, r := range requires {
+		if err := checkSiblingField(field, r.GetField()); err != nil {
+			return fmt.Errorf("%s: %s[%d].field: %w", where, key, i, err)
+		}
+		if equals := r.GetEquals(); equals != "" && !json.Valid([]byte(equals)) {
+			return fmt.Errorf("%s: %s[%d].equals is not valid JSON: %q. Write the value as the API sends it, for example '\"apm\"' for a string", where, key, i, equals)
+		}
+	}
+	return nil
+}
+
+// enumValueLookup returns the names of the values of the enum that an enum field has.
+type enumValueLookup func(*descriptor.Field) ([]string, error)
+
+// registryEnumValues looks the enum of a field up in the registry.
+func registryEnumValues(reg *descriptor.Registry) enumValueLookup {
+	return func(field *descriptor.Field) ([]string, error) {
+		if reg == nil {
+			return nil, fmt.Errorf("no registry to look up enum %s", field.GetTypeName())
+		}
+		enum, err := reg.LookupEnum("", field.GetTypeName())
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(enum.GetValue()))
+		for _, v := range enum.GetValue() {
+			names = append(names, v.GetName())
+		}
+		return names, nil
+	}
+}
+
+// validateIacValueRequires fails when a value_requires knob in the messages is wrong. It needs the
+// values of the enum of the field, so it is apart from validateIacHints.
+func validateIacValueRequires(messages []*descriptor.Message, enumValues enumValueLookup) error {
+	for _, message := range messages {
+		for _, field := range message.Fields {
+			if err := validateFieldValueRequires(field, enumValues); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateFieldValueRequires(field *descriptor.Field, enumValues enumValueLookup) error {
+	hints := fieldIacHints(field)
+	entries := hints.GetValueRequires()
+	if len(entries) == 0 {
+		return nil
+	}
+	where := fmt.Sprintf("openapiv3_field.iac on field %s", strings.TrimPrefix(field.FQFN(), "."))
+	if field.GetType() != descriptorpb.FieldDescriptorProto_TYPE_ENUM {
+		return fmt.Errorf("%s: value_requires is set, but the field is not an enum. Use value_requires only on an enum field", where)
+	}
+	values, err := enumValues(field)
+	if err != nil {
+		return fmt.Errorf("%s: value_requires: %w", where, err)
+	}
+	seen := map[string]bool{}
+	for i, entry := range entries {
+		key := fmt.Sprintf("value_requires[%d]", i)
+		name := entry.GetValue()
+		switch {
+		case name == "":
+			return fmt.Errorf("%s: %s.value is empty. Name a value of the enum", where, key)
+		case !slices.Contains(values, name):
+			return fmt.Errorf("%s: %s.value %q is not a value of the enum. Use the proto name of a value. The values are: %s",
+				where, key, name, strings.Join(values, ", "))
+		case seen[name]:
+			return fmt.Errorf("%s: %s.value %q appears twice. Give each value one entry", where, key, name)
+		}
+		seen[name] = true
+		hasRequires, untestable := len(entry.GetRequires()) > 0, entry.GetUntestable() != ""
+		switch {
+		case hasRequires && untestable:
+			return fmt.Errorf("%s: %s sets both requires and untestable. Set one of them", where, key)
+		case !hasRequires && !untestable:
+			return fmt.Errorf("%s: %s sets neither requires nor untestable. Set requires, or untestable with the reason", where, key)
+		}
+		if err := checkRequires(field, where, key+".requires", entry.GetRequires()); err != nil {
+			return err
+		}
 	}
 	return nil
 }

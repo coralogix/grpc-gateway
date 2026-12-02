@@ -845,6 +845,9 @@ func applyTemplateV3(param param) (OpenAPIV3Document, error) {
 	if err := validateIacHints(param.Messages); err != nil {
 		return OpenAPIV3Document{}, err
 	}
+	if err := validateIacValueRequires(param.Messages, registryEnumValues(param.reg)); err != nil {
+		return OpenAPIV3Document{}, err
+	}
 	resolvedNames := resolveNames(param)
 	enumSchemas := buildEnumSchemas(param, resolvedNames)
 	schemas := buildMessageSchemasWithReferences(param, resolvedNames)
