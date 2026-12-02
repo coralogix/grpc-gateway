@@ -657,6 +657,11 @@ message IacHints {
   // Only for a field in a `oneof`: an update cannot switch to or from this
   // arm. The test creates a new resource to use it.
   bool arm_fixed = 5;
+  // Only for an enum field. Facts for single enum values: the siblings that a
+  // test config must set when the field has the value. The test generator can
+  // then build a valid config for each value, so a new value is tested without
+  // a line in the provider. Give each value at most one entry.
+  repeated ValueRequires value_requires = 6;
 
   // `Requires` says that a sibling field must be set, and may say to what.
   message Requires {
@@ -664,6 +669,19 @@ message IacHints {
     string field = 1;
     // Optional. The value of the sibling field, written as JSON.
     string equals = 2;
+  }
+
+  // `ValueRequires` says what a config needs when the enum field has `value`.
+  // Set `requires` or `untestable`, not both.
+  message ValueRequires {
+    // The name of the enum value, as the proto spells it. For example
+    // "ZENDESK".
+    string value = 1;
+    // The siblings that a config must set when the field has this value.
+    repeated Requires requires = 2;
+    // Set it when no test can use the value, and say why. For example
+    // "needs a Slack workspace". The generated test skips the value.
+    string untestable = 3;
   }
 }
 

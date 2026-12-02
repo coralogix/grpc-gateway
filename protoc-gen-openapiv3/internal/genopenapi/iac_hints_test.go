@@ -2,6 +2,7 @@ package genopenapi
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -269,5 +270,130 @@ func TestApplyTemplateV3_FailsOnBadIacKnob(t *testing.T) {
 	}, reg: descriptor.NewRegistry()})
 	if err == nil || !strings.Contains(err.Error(), "conflicts_with[0]") {
 		t.Fatalf("applyTemplateV3() error = %v, want the conflicts_with error", err)
+	}
+}
+
+func TestIacHints_ValueRequiresIsEmittedInCamelCase(t *testing.T) {
+	field := makeFieldWithExtension("type", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+		ValueRequires: []*options.IacHints_ValueRequires{
+			{Value: "ZENDESK", Requires: []*options.IacHints_Requires{
+				{Field: "connector_config", Equals: `{"fields":[{"fieldName":"url"}]}`},
+				{Field: "parent_id"},
+			}},
+			{Value: "SLACK", Untestable: "needs a Slack workspace"},
+		},
+	}))
+	want := `{"valueRequires":[` +
+		`{"requires":[{"equals":{"fields":[{"fieldName":"url"}]},"field":"connectorConfig"},{"field":"parentId"}],"value":"ZENDESK"},` +
+		`{"untestable":"needs a Slack workspace","value":"SLACK"}]}`
+	for builder, schema := range buildWithBothBuilders(t, field, nil, nil) {
+		if got := marshalIacExtension(t, schema); got != want {
+			t.Errorf("%s: %s = %s, want %s", builder, iacExtension, got, want)
+		}
+	}
+}
+
+// enumField returns an enum field that has the knob, in a message with a sibling field.
+func enumField(entries ...*options.IacHints_ValueRequires) []*descriptor.Message {
+	field := makeFieldWithExtension("type", descriptorpb.FieldDescriptorProto_TYPE_ENUM, withIac(&options.IacHints{
+		ValueRequires: entries,
+	}))
+	field.TypeName = proto.String(".example.v1.Kind")
+	other := makeFieldWithExtension("config", descriptorpb.FieldDescriptorProto_TYPE_STRING, nil)
+	return []*descriptor.Message{iacMessage(field, other)}
+}
+
+func kindValues(*descriptor.Field) ([]string, error) {
+	return []string{"KIND_UNSPECIFIED", "SLACK", "ZENDESK"}, nil
+}
+
+func TestValidateIacValueRequires_AcceptsGoodKnobs(t *testing.T) {
+	messages := enumField(
+		&options.IacHints_ValueRequires{Value: "ZENDESK", Requires: []*options.IacHints_Requires{
+			{Field: "config", Equals: `{"fields":[]}`},
+		}},
+		&options.IacHints_ValueRequires{Value: "SLACK", Untestable: "needs a Slack workspace"},
+	)
+	if err := validateIacValueRequires(messages, kindValues); err != nil {
+		t.Fatalf("validateIacValueRequires() = %v, want nil", err)
+	}
+}
+
+func TestValidateIacValueRequires_IgnoresAFieldWithoutTheKnob(t *testing.T) {
+	plain := makeFieldWithExtension("name", descriptorpb.FieldDescriptorProto_TYPE_STRING, nil)
+	lookup := func(*descriptor.Field) ([]string, error) { t.Fatal("lookup called"); return nil, nil }
+	if err := validateIacValueRequires([]*descriptor.Message{iacMessage(plain)}, lookup); err != nil {
+		t.Fatalf("validateIacValueRequires() = %v, want nil", err)
+	}
+}
+
+func TestValidateIacValueRequires_RejectsBadKnobs(t *testing.T) {
+	cases := map[string]struct {
+		entries []*options.IacHints_ValueRequires
+		want    []string
+	}{
+		"empty value": {
+			entries: []*options.IacHints_ValueRequires{{Untestable: "x"}},
+			want:    []string{"example.v1.Thing.type", "value_requires[0].value is empty"},
+		},
+		"value is not in the enum": {
+			entries: []*options.IacHints_ValueRequires{{Value: "TEAMS", Untestable: "x"}},
+			want:    []string{"value_requires[0].value", `"TEAMS"`, "not a value of the enum", "KIND_UNSPECIFIED, SLACK, ZENDESK"},
+		},
+		"value appears twice": {
+			entries: []*options.IacHints_ValueRequires{
+				{Value: "SLACK", Untestable: "x"}, {Value: "SLACK", Untestable: "y"},
+			},
+			want: []string{"value_requires[1].value", `"SLACK" appears twice`},
+		},
+		"requires and untestable together": {
+			entries: []*options.IacHints_ValueRequires{{Value: "SLACK", Untestable: "x",
+				Requires: []*options.IacHints_Requires{{Field: "config"}}}},
+			want: []string{"value_requires[0]", "both requires and untestable"},
+		},
+		"neither requires nor untestable": {
+			entries: []*options.IacHints_ValueRequires{{Value: "SLACK"}},
+			want:    []string{"value_requires[0]", "neither requires nor untestable"},
+		},
+		"requires names a field that does not exist": {
+			entries: []*options.IacHints_ValueRequires{{Value: "SLACK",
+				Requires: []*options.IacHints_Requires{{Field: "nope"}}}},
+			want: []string{"value_requires[0].requires[0].field", `"nope"`, "not a sibling field"},
+		},
+		"equals is not JSON": {
+			entries: []*options.IacHints_ValueRequires{{Value: "SLACK",
+				Requires: []*options.IacHints_Requires{{Field: "config", Equals: "url"}}}},
+			want: []string{"value_requires[0].requires[0].equals", "not valid JSON", `"url"`},
+		},
+	}
+	for name, c := range cases {
+		err := validateIacValueRequires(enumField(c.entries...), kindValues)
+		if err == nil {
+			t.Errorf("%s: validateIacValueRequires() = nil, want an error", name)
+			continue
+		}
+		for _, part := range c.want {
+			if !strings.Contains(err.Error(), part) {
+				t.Errorf("%s: error %q does not contain %q", name, err, part)
+			}
+		}
+	}
+}
+
+func TestValidateIacValueRequires_RejectsAFieldThatIsNotAnEnum(t *testing.T) {
+	field := makeFieldWithExtension("type", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+		ValueRequires: []*options.IacHints_ValueRequires{{Value: "SLACK", Untestable: "x"}},
+	}))
+	err := validateIacValueRequires([]*descriptor.Message{iacMessage(field)}, kindValues)
+	if err == nil || !strings.Contains(err.Error(), "not an enum") {
+		t.Errorf("validateIacValueRequires() = %v, want an error that says the field is not an enum", err)
+	}
+}
+
+func TestValidateIacValueRequires_ReportsAnEnumThatCannotBeFound(t *testing.T) {
+	lookup := func(*descriptor.Field) ([]string, error) { return nil, errors.New("no enum found") }
+	err := validateIacValueRequires(enumField(&options.IacHints_ValueRequires{Value: "SLACK", Untestable: "x"}), lookup)
+	if err == nil || !strings.Contains(err.Error(), "no enum found") {
+		t.Errorf("validateIacValueRequires() = %v, want the lookup error", err)
 	}
 }
