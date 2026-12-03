@@ -179,3 +179,41 @@ example.v1.Widget.kind:
 		t.Errorf("equals = %q, want the string encoded as a JSON string", got.GetRequires()[0].GetEquals())
 	}
 }
+
+func TestLoadIacKnobsFromYAMLWritesEqualsAnyAsJSONText(t *testing.T) {
+	reg := NewRegistry()
+	loadFile(t, reg, iacKnobsProto)
+	err := loadKnobs(t, reg, `
+example.v1.Widget.kind:
+  requires:
+    - field: size
+      equalsAny: [SMALL, 5, {unit: cm}]
+  valueRequires:
+    - value: BIG
+      requires:
+        - field: size
+          equalsAny: [LARGE, HUGE]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := iacKnobsOf(t, reg, "example.v1.Widget.kind")
+	want := &optionsv3.IacHints{
+		Requires: []*optionsv3.IacHints_Requires{{Field: "size", EqualsAny: []string{`"SMALL"`, "5", `{"unit":"cm"}`}}},
+		ValueRequires: []*optionsv3.IacHints_ValueRequires{
+			{Value: "BIG", Requires: []*optionsv3.IacHints_Requires{{Field: "size", EqualsAny: []string{`"LARGE"`, `"HUGE"`}}}},
+		},
+	}
+	if !proto.Equal(got, want) {
+		t.Errorf("knobs = %v, want %v", got, want)
+	}
+}
+
+func TestLoadIacKnobsFromYAMLRejectsEqualsAnyAsJSONText(t *testing.T) {
+	reg := NewRegistry()
+	loadFile(t, reg, iacKnobsProto)
+	err := loadKnobs(t, reg, "example.v1.Widget.kind:\n  requires:\n    - field: size\n      equalsAny: ['{\"a\": 1}', B]\n")
+	if err == nil || !strings.Contains(err.Error(), "requires[0].equalsAny[0]") || !strings.Contains(err.Error(), "is JSON text") {
+		t.Fatalf("err = %v, want the JSON text error at requires[0].equalsAny[0]", err)
+	}
+}

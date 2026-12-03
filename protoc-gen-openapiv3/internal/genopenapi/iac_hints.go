@@ -32,7 +32,7 @@ func fieldIacHints(field *descriptor.Field) *options.IacHints {
 // iacExtensionValue returns the value of the x-coralogix-iac extension for a
 // field, or nil when the field has no knob set. Keys are camelCase. Sibling
 // field names are JSON names, the same names as the schema properties.
-// Examples and `equals` are copied as JSON. validateIacHints checks them.
+// Examples, `equals`, and `equalsAny` are copied as JSON. validateIacHints checks them.
 //
 // visibleValues, when set, names the values of the enum of the field that the
 // spec shows. A value_requires entry for a hidden value (for example a DEV
@@ -63,14 +63,14 @@ func iacExtensionValue(field *descriptor.Field, visibleValues enumValueLookup) m
 		value["conflictsWith"] = jsonNames
 	}
 	if requires := hints.GetRequires(); len(requires) > 0 {
-		value["requires"] = requiresValue(requires)
+		value["requires"] = requiresValue(field, requires, visibleValues)
 	}
 	if entries := shownValueRequires(field, hints.GetValueRequires(), visibleValues); len(entries) > 0 {
 		list := make([]map[string]interface{}, 0, len(entries))
 		for _, e := range entries {
 			entry := map[string]interface{}{"value": e.GetValue()}
 			if requires := e.GetRequires(); len(requires) > 0 {
-				entry["requires"] = requiresValue(requires)
+				entry["requires"] = requiresValue(field, requires, visibleValues)
 			}
 			if e.GetUntestable() != "" {
 				entry["untestable"] = e.GetUntestable()
@@ -108,17 +108,59 @@ func shownValueRequires(field *descriptor.Field, entries []*options.IacHints_Val
 }
 
 // requiresValue writes requires entries: the JSON name of the sibling and, when set, the value that it
-// must have.
-func requiresValue(requires []*options.IacHints_Requires) []map[string]interface{} {
+// must have (`equals`) or the values that it may have (`equalsAny`).
+//
+// visibleValues, when set, names the values of an enum sibling that the spec shows. A hidden value is
+// left out of `equalsAny`, because a reader of the spec checks each value against the enum that it
+// sees. One value that is left is written as `equals`. When every value is hidden, the entry keeps
+// only the sibling: the spec shows no value that the field accepts.
+func requiresValue(field *descriptor.Field, requires []*options.IacHints_Requires, visibleValues enumValueLookup) []map[string]interface{} {
 	entries := make([]map[string]interface{}, 0, len(requires))
 	for _, r := range requires {
 		entry := map[string]interface{}{"field": casing.JSONCamelCase(r.GetField())}
 		if r.GetEquals() != "" {
 			entry["equals"] = RawExample(r.GetEquals())
 		}
+		switch shown := shownEqualsAny(field, r, visibleValues); len(shown) {
+		case 0:
+		case 1:
+			entry["equals"] = RawExample(shown[0])
+		default:
+			raw := make([]RawExample, 0, len(shown))
+			for _, value := range shown {
+				raw = append(raw, RawExample(value))
+			}
+			entry["equalsAny"] = raw
+		}
 		entries = append(entries, entry)
 	}
 	return entries
+}
+
+// shownEqualsAny returns the equals_any values that the spec shows. A value is hidden only when the
+// sibling is an enum and the visibility selection hides the value. It returns every value when it
+// cannot tell: a validation error is not its job.
+func shownEqualsAny(field *descriptor.Field, r *options.IacHints_Requires, visibleValues enumValueLookup) []string {
+	values := r.GetEqualsAny()
+	if len(values) == 0 || visibleValues == nil || field.Message == nil {
+		return values
+	}
+	i := slices.IndexFunc(field.Message.Fields, func(f *descriptor.Field) bool { return f.GetName() == r.GetField() })
+	if i < 0 || field.Message.Fields[i].GetType() != descriptorpb.FieldDescriptorProto_TYPE_ENUM {
+		return values
+	}
+	visible, err := visibleValues(field.Message.Fields[i])
+	if err != nil {
+		return values
+	}
+	shown := make([]string, 0, len(values))
+	for _, value := range values {
+		var name string
+		if json.Unmarshal([]byte(value), &name) != nil || slices.Contains(visible, name) {
+			shown = append(shown, value)
+		}
+	}
+	return shown
 }
 
 // validateIacHints fails when an iac knob in the messages is wrong. The
@@ -162,7 +204,8 @@ func validateFieldIacHints(field *descriptor.Field) error {
 }
 
 // checkRequires checks the requires entries of a knob: each names a sibling field, and `equals`, when
-// set, is JSON. key says where the list is, for the error text.
+// set, is JSON. `equals_any` lists two or more different JSON values, and is not set with `equals`.
+// key says where the list is, for the error text.
 func checkRequires(field *descriptor.Field, where, key string, requires []*options.IacHints_Requires) error {
 	for i, r := range requires {
 		if err := checkSiblingField(field, r.GetField()); err != nil {
@@ -170,6 +213,30 @@ func checkRequires(field *descriptor.Field, where, key string, requires []*optio
 		}
 		if equals := r.GetEquals(); equals != "" && !json.Valid([]byte(equals)) {
 			return fmt.Errorf("%s: %s[%d].equals is not valid JSON: %q. Write the value as the API sends it, for example '\"apm\"' for a string", where, key, i, equals)
+		}
+		if err := checkEqualsAny(r); err != nil {
+			return fmt.Errorf("%s: %s[%d].%w", where, key, i, err)
+		}
+	}
+	return nil
+}
+
+func checkEqualsAny(r *options.IacHints_Requires) error {
+	values := r.GetEqualsAny()
+	switch {
+	case len(values) == 0:
+		return nil
+	case r.GetEquals() != "":
+		return fmt.Errorf("equals_any is set next to equals. Keep equals for one value, or equals_any for two or more")
+	case len(values) == 1:
+		return fmt.Errorf("equals_any has one value. Write it as equals, or list every value that the API accepts")
+	}
+	for j, value := range values {
+		if !json.Valid([]byte(value)) {
+			return fmt.Errorf("equals_any[%d] is not valid JSON: %q. Write the value as the API sends it, for example '\"apm\"' for a string", j, value)
+		}
+		if slices.Contains(values[:j], value) {
+			return fmt.Errorf("equals_any[%d] repeats %s. List each value once", j, value)
 		}
 	}
 	return nil

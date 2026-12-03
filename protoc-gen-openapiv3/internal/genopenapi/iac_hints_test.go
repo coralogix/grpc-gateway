@@ -240,6 +240,30 @@ func TestValidateIacHints_RejectsBadKnobs(t *testing.T) {
 			})),
 			want: []string{"example.v1.Thing.query", "arm_fixed", "not in a oneof"},
 		},
+		"equals_any next to equals": {
+			field: makeFieldWithExtension("query", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+				Requires: []*options.IacHints_Requires{{Field: "other", Equals: `"a"`, EqualsAny: []string{`"a"`, `"b"`}}},
+			})),
+			want: []string{"example.v1.Thing.query", "requires[0].equals_any", "next to equals"},
+		},
+		"equals_any has one value": {
+			field: makeFieldWithExtension("query", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+				Requires: []*options.IacHints_Requires{{Field: "other", EqualsAny: []string{`"a"`}}},
+			})),
+			want: []string{"requires[0].equals_any has one value", "Write it as equals"},
+		},
+		"equals_any value is not JSON": {
+			field: makeFieldWithExtension("query", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+				Requires: []*options.IacHints_Requires{{Field: "other", EqualsAny: []string{`"a"`, `b`}}},
+			})),
+			want: []string{"requires[0].equals_any[1] is not valid JSON", `"b"`},
+		},
+		"equals_any repeats a value": {
+			field: makeFieldWithExtension("query", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+				Requires: []*options.IacHints_Requires{{Field: "other", EqualsAny: []string{`"a"`, `"a"`}}},
+			})),
+			want: []string{"requires[0].equals_any[1] repeats", "List each value once"},
+		},
 		"arm_fixed on a proto3 optional field": {
 			field: withProto3Optional(inOneof(makeFieldWithExtension("query", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
 				ArmFixed: true,
@@ -472,5 +496,71 @@ func TestRegistryVisibleEnumValues_HidesADevValue(t *testing.T) {
 		if err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("%s: values = %v, %v, want %v", name, got, err, tc.want)
 		}
+	}
+}
+
+func TestIacHints_EqualsAnyIsEmittedInCamelCase(t *testing.T) {
+	field := makeFieldWithExtension("time_zone", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+		Requires: []*options.IacHints_Requires{{Field: "format_standard", EqualsAny: []string{`"JAVASDF"`, `"GOLANG"`}}},
+	}))
+	want := `{"requires":[{"equalsAny":["JAVASDF","GOLANG"],"field":"formatStandard"}]}`
+	for builder, schema := range buildWithBothBuilders(t, field, nil, nil) {
+		if got := marshalIacExtension(t, schema); got != want {
+			t.Errorf("%s: %s = %s, want %s", builder, iacExtension, got, want)
+		}
+	}
+}
+
+// A hidden value of an enum sibling is left out of equalsAny, because the reader of the spec does not
+// see it. One value that is left is equals, and with none left the entry keeps only the sibling.
+func TestIacExtensionValue_LeavesOutAHiddenEqualsAnyValue(t *testing.T) {
+	zone := makeFieldWithExtension("time_zone", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+		Requires: []*options.IacHints_Requires{{Field: "standard", EqualsAny: []string{`"JAVASDF"`, `"GOLANG"`, `"PICOTS"`}}},
+	}))
+	standard := makeFieldWithExtension("standard", descriptorpb.FieldDescriptorProto_TYPE_ENUM, nil)
+	iacMessage(zone, standard)
+	shows := func(names ...string) enumValueLookup {
+		return func(f *descriptor.Field) ([]string, error) {
+			if f != standard {
+				t.Fatalf("looked up the enum of %s, want standard", f.GetName())
+			}
+			return names, nil
+		}
+	}
+	for name, tc := range map[string]struct {
+		visible enumValueLookup
+		want    string
+	}{
+		"every value is shown":             {shows("JAVASDF", "GOLANG", "PICOTS"), `[{"equalsAny":["JAVASDF","GOLANG","PICOTS"],"field":"standard"}]`},
+		"a hidden value is left out":       {shows("JAVASDF", "GOLANG"), `[{"equalsAny":["JAVASDF","GOLANG"],"field":"standard"}]`},
+		"one shown value is equals":        {shows("GOLANG"), `[{"equals":"GOLANG","field":"standard"}]`},
+		"no shown value keeps the sibling": {shows("SECONDSTS"), `[{"field":"standard"}]`},
+		"no lookup keeps all":              {nil, `[{"equalsAny":["JAVASDF","GOLANG","PICOTS"],"field":"standard"}]`},
+		"a lookup error keeps all": {func(*descriptor.Field) ([]string, error) { return nil, errors.New("no enum") },
+			`[{"equalsAny":["JAVASDF","GOLANG","PICOTS"],"field":"standard"}]`},
+	} {
+		b, err := json.Marshal(iacExtensionValue(zone, tc.visible)["requires"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(b); got != tc.want {
+			t.Errorf("%s: requires = %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+// A sibling that is not an enum has no hidden values: every value stays.
+func TestIacExtensionValue_KeepsEqualsAnyOfASiblingThatIsNotAnEnum(t *testing.T) {
+	zone := makeFieldWithExtension("time_zone", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+		Requires: []*options.IacHints_Requires{{Field: "region", EqualsAny: []string{`"eu"`, `"us"`}}},
+	}))
+	iacMessage(zone, makeFieldWithExtension("region", descriptorpb.FieldDescriptorProto_TYPE_STRING, nil))
+	hidesAll := func(*descriptor.Field) ([]string, error) { return nil, nil }
+	b, err := json.Marshal(iacExtensionValue(zone, hidesAll)["requires"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{"equalsAny":["eu","us"],"field":"region"}]`; string(b) != want {
+		t.Errorf("requires = %s, want %s", b, want)
 	}
 }
