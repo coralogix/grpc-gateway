@@ -669,6 +669,12 @@ message IacHints {
     string field = 1;
     // Optional. The value of the sibling field, written as JSON.
     string equals = 2;
+    // Optional. The values of the sibling field that the API accepts next to
+    // this field, each written as JSON. List two or more, and do not set
+    // `equals` too. A test does not combine this field with a value that the
+    // list does not name, so a new value of the sibling is safe until it is
+    // added here. For example `["\"JAVASDF\"", "\"GOLANG\""]`.
+    repeated string equals_any = 3;
   }
 
   // `ValueRequires` says what a config needs when the enum field has `value`.

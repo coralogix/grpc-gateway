@@ -19,8 +19,8 @@ import (
 //
 // The file is a YAML map. Each key is the full name of a field, for example
 // `com.example.v1.Widget.kind`. Each value is the IacHints message of that field. A value of
-// `equals` and `examples` is written as YAML: the generator turns it into the JSON text that the
-// proto form holds.
+// `equals`, `equalsAny`, and `examples` is written as YAML: the generator turns it into the JSON
+// text that the proto form holds.
 //
 //	com.example.v1.Widget.kind:
 //	  valueRequires:
@@ -28,6 +28,8 @@ import (
 //	      requires:
 //	        - field: size
 //	          equals: {unit: cm, amount: 5}
+//	        - field: color
+//	          equalsAny: [RED, BLUE]
 //	    - value: HUGE
 //	      untestable: needs a real account
 //
@@ -69,8 +71,8 @@ func parseIacKnobs(contents []byte) (map[string]*optionsv3.IacHints, error) {
 	return knobs, nil
 }
 
-// knobsToJSONText turns the YAML values of `examples` and `equals` into the JSON text that IacHints
-// holds. A string that is JSON text of an object or a list is refused: it would be encoded twice.
+// knobsToJSONText turns the YAML values of `examples`, `equals`, and `equalsAny` into the JSON text
+// that IacHints holds. A string that is JSON text of an object or a list is refused: it would be encoded twice.
 func knobsToJSONText(hints map[string]any) error {
 	if examples, ok := hints["examples"].([]any); ok {
 		for i, example := range examples {
@@ -108,6 +110,16 @@ func requiresToJSONText(list any, where string) error {
 				return fmt.Errorf("%s[%d].equals: %w", where, i, err)
 			}
 			m["equals"] = text
+		}
+		for _, key := range []string{"equalsAny", "equals_any"} {
+			values, _ := m[key].([]any)
+			for j, value := range values {
+				text, err := jsonText(value)
+				if err != nil {
+					return fmt.Errorf("%s[%d].%s[%d]: %w", where, i, key, j, err)
+				}
+				values[j] = text
+			}
 		}
 	}
 	return nil
