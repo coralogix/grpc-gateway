@@ -64,6 +64,8 @@ example.v1.Widget.kind:
           equals: {unit: cm, amount: [1, 2]}
     - value: HUGE
       untestable: needs a real account
+    - value: SMALL
+      needsNothing: true
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +80,7 @@ example.v1.Widget.kind:
 		ValueRequires: []*optionsv3.IacHints_ValueRequires{
 			{Value: "BIG", Requires: []*optionsv3.IacHints_Requires{{Field: "size", Equals: `{"amount":[1,2],"unit":"cm"}`}}},
 			{Value: "HUGE", Untestable: "needs a real account"},
+			{Value: "SMALL", NeedsNothing: true},
 		},
 	}
 	if !proto.Equal(got, want) {
@@ -215,5 +218,20 @@ func TestLoadIacKnobsFromYAMLRejectsEqualsAnyAsJSONText(t *testing.T) {
 	err := loadKnobs(t, reg, "example.v1.Widget.kind:\n  requires:\n    - field: size\n      equalsAny: ['{\"a\": 1}', B]\n")
 	if err == nil || !strings.Contains(err.Error(), "requires[0].equalsAny[0]") || !strings.Contains(err.Error(), "is JSON text") {
 		t.Fatalf("err = %v, want the JSON text error at requires[0].equalsAny[0]", err)
+	}
+}
+
+func TestLoadIacKnobsFromYAMLSetsUntestable(t *testing.T) {
+	reg := NewRegistry()
+	loadFile(t, reg, iacKnobsProto)
+	if err := loadKnobs(t, reg, `
+example.v1.Widget.size:
+  untestable: needs a real account
+`); err != nil {
+		t.Fatal(err)
+	}
+	got := iacKnobsOf(t, reg, "example.v1.Widget.size")
+	if want := (&optionsv3.IacHints{Untestable: "needs a real account"}); !proto.Equal(got, want) {
+		t.Errorf("knobs = %v, want %v", got, want)
 	}
 }

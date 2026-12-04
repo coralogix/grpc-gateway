@@ -662,6 +662,11 @@ message IacHints {
   // then build a valid config for each value, so a new value is tested without
   // a line in the provider. Give each value at most one entry.
   repeated ValueRequires value_requires = 6;
+  // No generated test can set this field, and the text says why. For
+  // example "needs a Google Cloud Storage bucket that allows Coralogix". On a
+  // field of a `oneof`, the tests never pick the arm. Set no other knob next
+  // to it.
+  string untestable = 7;
 
   // `Requires` says that a sibling field must be set, and may say to what.
   message Requires {
@@ -678,7 +683,7 @@ message IacHints {
   }
 
   // `ValueRequires` says what a config needs when the enum field has `value`.
-  // Set `requires` or `untestable`, not both.
+  // Set exactly one of `requires`, `untestable`, and `needs_nothing`.
   message ValueRequires {
     // The name of the enum value, as the proto spells it. For example
     // "ZENDESK".
@@ -688,6 +693,8 @@ message IacHints {
     // Set it when no test can use the value, and say why. For example
     // "needs a Slack workspace". The generated test skips the value.
     string untestable = 3;
+    // Set it when a test can use the value with no other field set for it.
+    bool needs_nothing = 4;
   }
 }
 

@@ -75,6 +75,18 @@ func TestIacHints_AllKnobsAreEmittedInCamelCase(t *testing.T) {
 	}
 }
 
+func TestIacHints_UntestableIsEmitted(t *testing.T) {
+	field := makeFieldWithExtension("gcs", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+		Untestable: "needs a Google Cloud Storage bucket",
+	}))
+	want := `{"untestable":"needs a Google Cloud Storage bucket"}`
+	for builder, schema := range buildWithBothBuilders(t, field, nil, nil) {
+		if got := marshalIacExtension(t, schema); got != want {
+			t.Errorf("%s: %s = %s, want %s", builder, iacExtension, got, want)
+		}
+	}
+}
+
 func TestIacHints_OnlySetKnobsAreEmitted(t *testing.T) {
 	field := makeFieldWithExtension("name", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{RequiredByApi: true}))
 	for builder, schema := range buildWithBothBuilders(t, field, nil, nil) {
@@ -192,6 +204,13 @@ func TestValidateIacHints_RejectsBadKnobs(t *testing.T) {
 			})),
 			want: []string{"example.v1.Thing.query", "examples[1]", "not valid JSON", `"source logs"`},
 		},
+		"untestable next to another knob": {
+			field: makeFieldWithExtension("query", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
+				Untestable: "needs a real bucket",
+				Examples:   []string{`"bucket"`},
+			})),
+			want: []string{"example.v1.Thing.query", "untestable is set next to another knob"},
+		},
 		"example is empty": {
 			field: makeFieldWithExtension("query", descriptorpb.FieldDescriptorProto_TYPE_STRING, withIac(&options.IacHints{
 				Examples: []string{""},
@@ -308,11 +327,13 @@ func TestIacHints_ValueRequiresIsEmittedInCamelCase(t *testing.T) {
 				{Field: "parent_id"},
 			}},
 			{Value: "SLACK", Untestable: "needs a Slack workspace"},
+			{Value: "EMAIL", NeedsNothing: true},
 		},
 	}))
 	want := `{"valueRequires":[` +
 		`{"requires":[{"equals":{"fields":[{"fieldName":"url"}]},"field":"connectorConfig"},{"field":"parentId"}],"value":"ZENDESK"},` +
-		`{"untestable":"needs a Slack workspace","value":"SLACK"}]}`
+		`{"untestable":"needs a Slack workspace","value":"SLACK"},` +
+		`{"needsNothing":true,"value":"EMAIL"}]}`
 	for builder, schema := range buildWithBothBuilders(t, field, nil, nil) {
 		if got := marshalIacExtension(t, schema); got != want {
 			t.Errorf("%s: %s = %s, want %s", builder, iacExtension, got, want)
@@ -339,7 +360,7 @@ func TestValidateIacValueRequires_AcceptsGoodKnobs(t *testing.T) {
 		&options.IacHints_ValueRequires{Value: "ZENDESK", Requires: []*options.IacHints_Requires{
 			{Field: "config", Equals: `{"fields":[]}`},
 		}},
-		&options.IacHints_ValueRequires{Value: "SLACK", Untestable: "needs a Slack workspace"},
+		&options.IacHints_ValueRequires{Value: "SLACK", NeedsNothing: true},
 	)
 	if err := validateIacValueRequires(messages, kindValues); err != nil {
 		t.Fatalf("validateIacValueRequires() = %v, want nil", err)
@@ -376,11 +397,15 @@ func TestValidateIacValueRequires_RejectsBadKnobs(t *testing.T) {
 		"requires and untestable together": {
 			entries: []*options.IacHints_ValueRequires{{Value: "SLACK", Untestable: "x",
 				Requires: []*options.IacHints_Requires{{Field: "config"}}}},
-			want: []string{"value_requires[0]", "both requires and untestable"},
+			want: []string{"value_requires[0]", "more than one of requires, untestable, and needs_nothing"},
 		},
-		"neither requires nor untestable": {
+		"needs_nothing and untestable together": {
+			entries: []*options.IacHints_ValueRequires{{Value: "SLACK", Untestable: "x", NeedsNothing: true}},
+			want:    []string{"value_requires[0]", "more than one of requires, untestable, and needs_nothing"},
+		},
+		"no form": {
 			entries: []*options.IacHints_ValueRequires{{Value: "SLACK"}},
-			want:    []string{"value_requires[0]", "neither requires nor untestable"},
+			want:    []string{"value_requires[0]", "none of requires, untestable, and needs_nothing"},
 		},
 		"requires names a field that does not exist": {
 			entries: []*options.IacHints_ValueRequires{{Value: "SLACK",
