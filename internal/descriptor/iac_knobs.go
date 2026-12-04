@@ -32,6 +32,8 @@ import (
 //	          equalsAny: [RED, BLUE]
 //	    - value: HUGE
 //	      untestable: needs a real account
+//	    - value: SMALL
+//	      needsNothing: true
 //
 // The load fails for a name that is not a field, an unknown key, a field that also has knobs in the
 // proto, and a value of `equals` or `examples` that is JSON text instead of YAML.
