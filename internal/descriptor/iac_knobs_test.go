@@ -64,6 +64,8 @@ example.v1.Widget.kind:
           equals: {unit: cm, amount: [1, 2]}
     - value: HUGE
       untestable: needs a real account
+    - value: SMALL
+      needsNothing: true
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +80,7 @@ example.v1.Widget.kind:
 		ValueRequires: []*optionsv3.IacHints_ValueRequires{
 			{Value: "BIG", Requires: []*optionsv3.IacHints_Requires{{Field: "size", Equals: `{"amount":[1,2],"unit":"cm"}`}}},
 			{Value: "HUGE", Untestable: "needs a real account"},
+			{Value: "SMALL", NeedsNothing: true},
 		},
 	}
 	if !proto.Equal(got, want) {

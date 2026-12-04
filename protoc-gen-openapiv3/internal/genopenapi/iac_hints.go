@@ -75,6 +75,9 @@ func iacExtensionValue(field *descriptor.Field, visibleValues enumValueLookup) m
 			if e.GetUntestable() != "" {
 				entry["untestable"] = e.GetUntestable()
 			}
+			if e.GetNeedsNothing() {
+				entry["needsNothing"] = true
+			}
 			list = append(list, entry)
 		}
 		value["valueRequires"] = list
@@ -325,12 +328,17 @@ func validateFieldValueRequires(field *descriptor.Field, enumValues enumValueLoo
 			return fmt.Errorf("%s: %s.value %q appears twice. Give each value one entry", where, key, name)
 		}
 		seen[name] = true
-		hasRequires, untestable := len(entry.GetRequires()) > 0, entry.GetUntestable() != ""
+		set := 0
+		for _, form := range []bool{len(entry.GetRequires()) > 0, entry.GetUntestable() != "", entry.GetNeedsNothing()} {
+			if form {
+				set++
+			}
+		}
 		switch {
-		case hasRequires && untestable:
-			return fmt.Errorf("%s: %s sets both requires and untestable. Set one of them", where, key)
-		case !hasRequires && !untestable:
-			return fmt.Errorf("%s: %s sets neither requires nor untestable. Set requires, or untestable with the reason", where, key)
+		case set > 1:
+			return fmt.Errorf("%s: %s sets more than one of requires, untestable, and needs_nothing. Set one of them", where, key)
+		case set == 0:
+			return fmt.Errorf("%s: %s sets none of requires, untestable, and needs_nothing. Set requires, untestable with the reason, or needs_nothing", where, key)
 		}
 		if err := checkRequires(field, where, key+".requires", entry.GetRequires()); err != nil {
 			return err

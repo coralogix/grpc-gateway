@@ -678,7 +678,7 @@ message IacHints {
   }
 
   // `ValueRequires` says what a config needs when the enum field has `value`.
-  // Set `requires` or `untestable`, not both.
+  // Set exactly one of `requires`, `untestable`, and `needs_nothing`.
   message ValueRequires {
     // The name of the enum value, as the proto spells it. For example
     // "ZENDESK".
@@ -688,6 +688,8 @@ message IacHints {
     // Set it when no test can use the value, and say why. For example
     // "needs a Slack workspace". The generated test skips the value.
     string untestable = 3;
+    // Set it when a test can use the value with no other field set for it.
+    bool needs_nothing = 4;
   }
 }
 
