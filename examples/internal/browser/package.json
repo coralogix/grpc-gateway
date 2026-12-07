@@ -12,19 +12,19 @@
     "bower-config": "^1.4.3",
     "bower-logger": "^0.2.2",
     "configstore": "^4.0.0",
-    "gulp": "^4.0.2",
+    "gulp": "^5.0.0",
     "gulp-bower": "0.0.15",
     "gulp-exit": "0.0.2",
     "gulp-jasmine-browser": "^4.1.0",
     "gulp-shell": "^0.8.0",
-    "jasmine": "^2.4.1",
+    "jasmine": "^7.0.0",
     "mout": "^1.2.4",
     "swagger-client": "^2.1.28",
     "webpack-stream": "^7.0.0",
     "puppeteer": "^25.16.0"
   },
   "dependencies": {
-    "gulp-cli": "^2.3.0"
+    "gulp-cli": "^3.0.0"
   },
   "overrides": {
     "bl": "1.2.3",
