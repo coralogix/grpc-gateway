@@ -29,6 +29,9 @@
   "overrides": {
     "bl": "1.2.3",
     "glob": "^14.0.6",
+    "gulp-jasmine-browser": {
+      "gulp": "$gulp"
+    },
     "brace-expansion": "1.1.21",
     "braces": "3.0.3",
     "body-parser": "1.20.9",
