@@ -1183,6 +1183,9 @@ func applyFileSwaggerOptions(reg *descriptor.Registry, file *descriptor.File, do
 	if spb == nil {
 		return nil
 	}
+	if spb.Info != nil && spb.Info.Title != "" && doc.Info != nil {
+		doc.Info.Title = spb.Info.Title
+	}
 	if spb.SecurityDefinitions != nil && len(spb.SecurityDefinitions.Security) > 0 {
 		if doc.Components == nil {
 			doc.Components = &OpenAPIV3Components{}
