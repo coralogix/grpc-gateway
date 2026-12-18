@@ -5927,6 +5927,19 @@ func TestApplyFileSwaggerOptionsAPIKey(t *testing.T) {
 	}
 }
 
+func TestApplyFileSwaggerOptionsInfo(t *testing.T) {
+	opts := &descriptorpb.FileOptions{}
+	proto.SetExtension(opts, options.E_Openapiv3Swagger, &options.Swagger{Info: &options.Info{Title: "Coralogix API"}})
+	file := &descriptor.File{FileDescriptorProto: &descriptorpb.FileDescriptorProto{Options: opts}}
+	doc := &OpenAPIV3Document{Info: &OpenAPIV3Info{Version: "1.0.0"}}
+	if err := applyFileSwaggerOptions(nil, file, doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Info.Title != "Coralogix API" || doc.Info.Version != "1.0.0" {
+		t.Errorf("info = %+v, want title from the option and the default version", doc.Info)
+	}
+}
+
 func TestApplyFileSwaggerOptionsFromRegistry(t *testing.T) {
 	fileProto := &descriptorpb.FileDescriptorProto{
 		Name:    proto.String("security.proto"),
